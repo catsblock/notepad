@@ -1,0 +1,70 @@
+name: Build FluentNotepad
+
+on:
+  push:
+    branches: [ main, 'feature/**' ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore
+        run: dotnet restore src/FluentNotepad.vbproj
+
+      - name: Build (Release)
+        shell: pwsh
+        run: |
+          dotnet build src/FluentNotepad.vbproj -c Release --no-restore -o publish -nologo -v minimal 2>&1 | Tee-Object -FilePath build.log
+          if ($LASTEXITCODE -ne 0) {
+            Select-String -Path build.log -Pattern ': error ' | ForEach-Object { $_.Line.Trim() } | Sort-Object -Unique | Select-Object -First 40 | ForEach-Object { Write-Host "::error::$_" }
+            exit 1
+          }
+
+      - name: Verify executable
+        shell: pwsh
+        run: |
+          $exe = Get-Item publish/FluentNotepad.exe
+          "{0} bytes" -f $exe.Length
+          if ($exe.Length -gt 5MB) { throw "Executable exceeds 5 MB" }
+
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: FluentNotepad
+          path: |
+            publish/FluentNotepad.exe
+            publish/FluentNotepad.exe.config
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download executable
+        uses: actions/download-artifact@v4
+        with:
+          name: FluentNotepad
+          path: dist
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" dist/FluentNotepad.exe dist/FluentNotepad.exe.config --repo "${{ github.repository }}" --generate-notes
